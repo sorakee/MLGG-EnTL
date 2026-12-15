@@ -47,6 +47,7 @@ static class UiText
 
     static readonly Dictionary<string, string> cache = new();  // results, misses included
     static readonly HashSet<int> fitted = new();
+    static readonly Dictionary<int, TextWrappingModes> wrapModes = new();  // fitted labels: their own wrapping mode
     static int revision = -1;
     static Dictionary<string, string> exact = new();  // "ui" by normalized text and by inner text
     static HashSet<string> masterEnglish = new();  // English of master text, for fitting labels that show it
@@ -109,6 +110,8 @@ static class UiText
                 if (revision != store.Revision) Rebuild(store);
                 if (masterEnglish.Contains(jp) || jp.IndexOf('<') >= 0 && masterEnglish.Contains(Edges.Match(jp).Groups[2].Value))
                     Fit(label, jp);
+                else if (label.textWrappingMode == TextWrappingModes.NoWrap && wrapModes.ContainsKey(label.GetInstanceID()))
+                    SetWrap(label, jp);  // other English in a label a one-word text left unwrapped
             }
             return jp;
         }
@@ -129,6 +132,8 @@ static class UiText
         }
         if (en == null)
         {
+            if (label != null && wrapModes.TryGetValue(label.GetInstanceID(), out var own) && label.textWrappingMode != own)
+                label.textWrappingMode = own;  // Japanese left as it is wraps as the game set it
             if (Plugin.LogUntranslatedUi.Value) Log(jp, label);
             return jp;
         }
@@ -429,17 +434,32 @@ static class UiText
     /// and keep a one-word label on one line (shrink rather than break the word). Labels that show master
     /// English (trophy titles, item names) are fitted too, though their text is already English. Labels sized by a
     /// ContentSizeFitter grow instead, and marquee labels (TextMarquee on the label) scroll what doesn't fit,
-    /// so both are left alone: shrinking a marquee label only makes long names smaller than short ones.</summary>
+    /// so both are left alone: shrinking a marquee label only makes long names smaller than short ones.
+    /// Auto-sizing is set up once per label, but wrapping follows each text: one label can show many texts (the
+    /// shared dialog body shows "Buy?", then a long Maze notice), and a one-word text must not leave the next
+    /// text unwrapped. Size tags in the text (<size=30>) defeat auto-sizing, so such a text ran off the dialog.</summary>
     static void Fit(TMP_Text label, string en)
     {
-        if (!fitted.Add(label.GetInstanceID())) return;
-        if (label.enableAutoSizing || label.GetComponent<ContentSizeFitter>() != null || label.GetComponent<TextMarquee>() != null) return;
-        var size = label.fontSize;
-        label.fontSizeMax = size;
-        label.fontSizeMin = Mathf.Max(8f, size * 0.6f);
-        label.enableAutoSizing = true;
+        var id = label.GetInstanceID();
+        if (fitted.Add(id))
+        {
+            if (label.enableAutoSizing || label.GetComponent<ContentSizeFitter>() != null || label.GetComponent<TextMarquee>() != null) return;
+            var size = label.fontSize;
+            label.fontSizeMax = size;
+            label.fontSizeMin = Mathf.Max(8f, size * 0.6f);
+            label.enableAutoSizing = true;
+            wrapModes[id] = label.textWrappingMode;
+        }
+        if (wrapModes.ContainsKey(id)) SetWrap(label, en);
+    }
+
+    /// <summary>One-word English stays on one line (shrinks rather than breaks the word); anything else
+    /// gets the label's own wrapping mode back.</summary>
+    static void SetWrap(TMP_Text label, string en)
+    {
         var plain = Edges.Match(en).Groups[2].Value;
-        if (plain.IndexOf(' ') < 0 && plain.IndexOf('\n') < 0) label.textWrappingMode = TextWrappingModes.NoWrap;
+        var mode = plain.IndexOf(' ') < 0 && plain.IndexOf('\n') < 0 ? TextWrappingModes.NoWrap : wrapModes[label.GetInstanceID()];
+        if (label.textWrappingMode != mode) label.textWrappingMode = mode;
     }
 
     /// <summary>[Report] LogUntranslatedUi (on by default): each Japanese label text without English, once,
